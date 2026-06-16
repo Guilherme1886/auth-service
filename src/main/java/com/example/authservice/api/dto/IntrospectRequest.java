@@ -1,0 +1,8 @@
+package com.example.authservice.api.dto;
+
+import jakarta.validation.constraints.NotBlank;
+
+public record IntrospectRequest(
+        @NotBlank String token
+) {
+}
