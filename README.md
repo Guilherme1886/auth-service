@@ -230,9 +230,28 @@ Configuration (overridable via environment variables):
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `DB_URL` | `jdbc:postgresql://localhost:5432/authdb` | JDBC URL |
-| `DB_USERNAME` / `DB_PASSWORD` | `auth` / `auth` | DB credentials |
+| `SPRING_DATASOURCE_URL` | `jdbc:postgresql://localhost:5432/authdb` | JDBC URL |
+| `SPRING_DATASOURCE_USERNAME` / `SPRING_DATASOURCE_PASSWORD` | `auth` / `auth` | DB credentials |
+| `PORT` | `8080` | HTTP port (Render injects this automatically) |
 | `AUTH_JWT_SECRET` | dev key in `application.yml` | Base64 256-bit HMAC key — **set this in production** |
+| `AUTH_JWT_ACCESS_TTL_MINUTES` | `15` | Access-token lifetime in minutes |
+
+---
+
+## Deploy (Docker / Render)
+
+The service ships a multi-stage `Dockerfile` (Java 21, non-root, container-aware heap). Flyway runs migrations in a dedicated **`auth`** schema on startup.
+
+```bash
+docker build -t auth-service .
+docker run -p 8080:8080 \
+  -e SPRING_DATASOURCE_URL=jdbc:postgresql://<host>:5432/authdb \
+  -e SPRING_DATASOURCE_USERNAME=... -e SPRING_DATASOURCE_PASSWORD=... \
+  -e AUTH_JWT_SECRET=<base64-256-bit-key> \
+  auth-service
+```
+
+On **Render**: create a *Web Service* from this repo (Docker runtime) plus a managed PostgreSQL instance, set the environment variables above (Render injects `PORT`), and point the health check at `/actuator/health`.
 
 ---
 

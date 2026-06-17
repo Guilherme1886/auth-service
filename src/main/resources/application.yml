@@ -2,26 +2,29 @@ spring:
   application:
     name: auth-service
   datasource:
-    url: ${DB_URL:jdbc:postgresql://localhost:5432/authdb}
-    username: ${DB_USERNAME:auth}
-    password: ${DB_PASSWORD:auth}
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/authdb}
+    username: ${SPRING_DATASOURCE_USERNAME:auth}
+    password: ${SPRING_DATASOURCE_PASSWORD:auth}
   jpa:
     hibernate:
       ddl-auto: validate
     open-in-view: false
     properties:
       hibernate:
+        default_schema: auth
         jdbc:
           time_zone: UTC
   flyway:
     enabled: true
     locations: classpath:db/migration
+    schemas: auth
+    default-schema: auth
 
 auth:
   jwt:
-    # 256-bit Base64 key. Override in production via AUTH_JWT_SECRET.
+    # 256-bit Base64 key. MUST be overridden in production via AUTH_JWT_SECRET.
     secret: ${AUTH_JWT_SECRET:g0aA7ctoE594IqfxbtAmLu0fDOXSR6rkLHsjc/Qyb5CedCs1vtx69xYBLbb0Gzwl}
-    access-ttl-minutes: 15
+    access-ttl-minutes: ${AUTH_JWT_ACCESS_TTL_MINUTES:15}
     issuer: auth-service
 
 management:
@@ -31,4 +34,4 @@ management:
         include: health
 
 server:
-  port: 8080
+  port: ${PORT:8080}
