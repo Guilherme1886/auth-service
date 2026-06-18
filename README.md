@@ -6,6 +6,26 @@ It is designed to sit in front of internal services (e.g. an `order-api` and a `
 
 ---
 
+## Live Demo
+
+**Base URL:** https://auth-service-81m6.onrender.com
+
+> ⚠️ **Cold start:** hosted on Render's free tier, which spins the instance down after ~15 minutes of inactivity. The **first** request may take **30–60 seconds** while the service wakes up — just retry if it times out.
+
+```bash
+# Register a new user
+curl -s -X POST https://auth-service-81m6.onrender.com/auth/register \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"demo@example.com","password":"s3cret-pass"}'
+
+# Login (returns a fresh access + refresh token pair)
+curl -s -X POST https://auth-service-81m6.onrender.com/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"demo@example.com","password":"s3cret-pass"}'
+```
+
+---
+
 ## Stack
 
 | Concern | Technology |
