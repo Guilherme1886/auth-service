@@ -20,7 +20,8 @@ public class SecurityConfig {
                 .csrf(csrf -> csrf.disable())
                 .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/auth/**", "/actuator/health").permitAll()
+                        // /users/** is guarded by ApiKeyAuthFilter, not by Spring Security auth.
+                        .requestMatchers("/auth/**", "/users/**", "/actuator/health").permitAll()
                         .anyRequest().authenticated());
         return http.build();
     }

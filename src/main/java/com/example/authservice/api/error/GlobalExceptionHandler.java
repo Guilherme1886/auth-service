@@ -3,6 +3,7 @@ package com.example.authservice.api.error;
 import com.example.authservice.domain.exception.EmailAlreadyUsedException;
 import com.example.authservice.domain.exception.InvalidCredentialsException;
 import com.example.authservice.domain.exception.InvalidRefreshTokenException;
+import com.example.authservice.domain.exception.NotFoundException;
 import com.example.authservice.domain.exception.UserNotActiveException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -37,6 +38,12 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiError> handleNotActive(UserNotActiveException ex) {
         return ResponseEntity.status(HttpStatus.FORBIDDEN)
                 .body(new ApiError("user_not_active", ex.getMessage()));
+    }
+
+    @ExceptionHandler(NotFoundException.class)
+    public ResponseEntity<ApiError> handleNotFound(NotFoundException ex) {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .body(new ApiError("not_found", ex.getMessage()));
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

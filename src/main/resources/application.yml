@@ -20,6 +20,11 @@ spring:
     schemas: auth
     default-schema: auth
 
+internal:
+  api:
+    # Shared secret for service-to-service calls. MUST be overridden in production via INTERNAL_API_KEY.
+    key: ${INTERNAL_API_KEY:dev-secret-key}
+
 auth:
   jwt:
     # 256-bit Base64 key. MUST be overridden in production via AUTH_JWT_SECRET.
