@@ -1,24 +1,24 @@
 # auth-service
 
-A production-style authentication microservice built with **Java 21** and **Spring Boot 3**, following **Clean Architecture**. It issues stateless JWT access tokens, persists rotatable refresh tokens, exposes a token-introspection endpoint for other services, and protects login with per-IP rate limiting.
+Microserviço de autenticação em estilo produção, construído com **Java 21** e **Spring Boot 3**, seguindo **Clean Architecture**. Emite tokens de acesso JWT stateless, persiste refresh tokens rotacionáveis, expõe um endpoint de introspecção para outros serviços e protege o login com rate limiting por IP. Também suporta **login social (OAuth2) com Google e GitHub**.
 
-It is designed to sit in front of internal services (e.g. an `order-api` and a `payment-api`) that validate access by calling `POST /auth/introspect` rather than sharing a signing secret.
+Foi projetado para ficar à frente de serviços internos (ex.: `order-api` e `payment-api`) que validam o acesso chamando `POST /auth/introspect` em vez de compartilhar o segredo de assinatura.
 
 ---
 
-## Live Demo
+## Demo ao vivo
 
 **Base URL:** https://auth-service-81m6.onrender.com
 
-> ⚠️ **Cold start:** hosted on Render's free tier, which spins the instance down after ~15 minutes of inactivity. The **first** request may take **30–60 seconds** while the service wakes up — just retry if it times out.
+> ⚠️ **Cold start:** hospedado no free tier do Render, que desliga a instância após ~15 min de inatividade. A **primeira** requisição pode levar **30–60 segundos** enquanto o serviço acorda — basta repetir se der timeout.
 
 ```bash
-# Register a new user
+# Registra um novo usuário
 curl -s -X POST https://auth-service-81m6.onrender.com/auth/register \
   -H 'Content-Type: application/json' \
   -d '{"email":"demo@example.com","password":"s3cret-pass"}'
 
-# Login (returns a fresh access + refresh token pair)
+# Login (retorna um par access + refresh novo)
 curl -s -X POST https://auth-service-81m6.onrender.com/auth/login \
   -H 'Content-Type: application/json' \
   -d '{"email":"demo@example.com","password":"s3cret-pass"}'
@@ -28,62 +28,66 @@ curl -s -X POST https://auth-service-81m6.onrender.com/auth/login \
 
 ## Stack
 
-| Concern | Technology |
+| Área | Tecnologia |
 |---|---|
-| Language | Java 21 (records, pattern-friendly domain) |
+| Linguagem | Java 21 (records, domínio expressivo) |
 | Framework | Spring Boot 3.4 (Web, Security, Data JPA, Validation) |
-| Auth tokens | [jjwt](https://github.com/jwtk/jjwt) 0.12 (HS384 JWT) |
-| Password hashing | BCrypt (strength 12) |
-| Database | PostgreSQL 16 |
+| Login social | OAuth2 Client (Google, GitHub) |
+| Tokens de acesso | [jjwt](https://github.com/jwtk/jjwt) 0.12 (JWT HS384) |
+| Hash de senha | BCrypt (força 12) |
+| Banco de dados | PostgreSQL 16 |
 | Migrations | Flyway |
 | Build | Gradle (Kotlin DSL) + wrapper |
-| Tests | JUnit 5 + Testcontainers (real Postgres) |
-| Local infra | Docker Compose |
+| Testes | JUnit 5 + Testcontainers (Postgres real) |
+| Infra local | Docker Compose |
 
 ---
 
-## Architecture
+## Arquitetura
 
-Clean Architecture in four layers. The dependency rule points **inward**: `domain` knows nothing about the framework, `application` depends only on `domain` and on its own **ports** (interfaces), and all framework/IO code lives in `infra`.
+Clean Architecture em quatro camadas. A regra de dependência aponta **para dentro**: `domain` não conhece o framework, `application` depende só de `domain` e das suas próprias **portas** (interfaces), e todo código de framework/IO vive em `infra`.
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│  api            Controllers · DTOs (records) · error handler │  HTTP boundary
-│                 AuthController, RegisterRequest, ...          │
+│  api            Controllers · DTOs (records) · error handler │  fronteira HTTP
+│                 AuthController, OAuthController, ...          │
 ├─────────────────────────────────────────────────────────────┤
-│  application    Use cases + ports (interfaces)               │  orchestration
-│                 RegisterUseCase ... IntrospectUseCase        │
-│                 ports: PasswordHasher, TokenService          │
+│  application    Casos de uso + portas (interfaces)           │  orquestração
+│                 Register/Login/.../Introspect, OAuthUseCase   │
+│                 portas: PasswordHasher, TokenService,        │
+│                         OAuthUserInfoClient                  │
 ├─────────────────────────────────────────────────────────────┤
-│  domain         Pure business model — no Spring, no JPA      │  core rules
-│                 User, RefreshToken, UserStatus               │
-│                 repository interfaces, domain exceptions     │
+│  domain         Modelo de negócio puro — sem Spring, sem JPA │  regras centrais
+│                 User, RefreshToken, UserStatus, OAuthProvider│
+│                 interfaces de repositório, exceções          │
 ├─────────────────────────────────────────────────────────────┤
-│  infra          Adapters: implement the ports & repositories │  framework / IO
-│                 JPA entities, Spring Data repos,             │
+│  infra          Adaptadores: implementam portas/repositórios │  framework / IO
+│                 entidades JPA, repos Spring Data,            │
 │                 JwtTokenProvider, BCryptPasswordHasher,      │
+│                 oauth/ (client + resolução de e-mail),       │
 │                 LoginRateLimitFilter, SecurityConfig         │
 └─────────────────────────────────────────────────────────────┘
-          ▲ inward dependencies only — infra → application → domain
+       ▲ dependências apenas para dentro — infra → application → domain
 ```
 
 ```
 com.example.authservice
 ├── api
-│   ├── controller   → AuthController
+│   ├── controller   → AuthController, OAuthController
 │   ├── dto          → *Request / *Response (Java records)
 │   └── error        → ApiError, GlobalExceptionHandler
 ├── application
-│   ├── port         → PasswordHasher, TokenService
-│   └── usecase      → Register/Login/Refresh/Logout/Introspect + result records
+│   ├── port         → PasswordHasher, TokenService, OAuthUserInfoClient
+│   └── usecase      → Register/Login/Refresh/Logout/Introspect/OAuth + result records
 ├── domain
-│   ├── model        → User, RefreshToken, UserStatus
+│   ├── model        → User, RefreshToken, UserStatus, OAuthProvider
 │   ├── repository   → UserRepository, RefreshTokenRepository (interfaces)
-│   └── exception    → AuthException + subtypes
+│   └── exception    → AuthException + subtipos
 └── infra
     ├── entity       → UserEntity, RefreshTokenEntity (JPA)
-    ├── repository   → Spring Data repos + adapters implementing domain repos
+    ├── repository   → repos Spring Data + adaptadores das portas de domínio
     ├── security     → JwtTokenProvider, BCryptPasswordHasher, LoginRateLimitFilter
+    ├── oauth        → SpringOAuthUserInfoClient, GithubEmailResolver
     └── config       → SecurityConfig, PropertiesConfig
 ```
 
@@ -91,10 +95,10 @@ com.example.authservice
 
 ## Endpoints
 
-Base URL: `http://localhost:8080`. All request/response bodies are JSON.
+Base URL: `http://localhost:8080`. Todos os corpos de request/response são JSON.
 
 ### `POST /auth/register`
-Creates an `ACTIVE` user and returns a fresh token pair.
+Cria um usuário `ACTIVE` e retorna um par de tokens novo.
 
 **Request**
 ```json
@@ -108,21 +112,21 @@ Creates an `ACTIVE` user and returns a fresh token pair.
   "tokenType": "Bearer"
 }
 ```
-Errors: `409 email_already_used`, `400 validation_error`.
+Erros: `409 email_already_used`, `400 validation_error`.
 
 ### `POST /auth/login`
-Authenticates credentials and issues a new token pair. Rate limited to **5 attempts/min per IP**.
+Autentica credenciais e emite um novo par de tokens. Limitado a **5 tentativas/min por IP**.
 
 **Request**
 ```json
 { "email": "alice@example.com", "password": "s3cret-pass" }
 ```
-**Response** `200 OK` — same shape as register.
+**Response** `200 OK` — mesmo formato do register.
 
-Errors: `401 invalid_credentials`, `403 user_not_active`, `429 too_many_requests`.
+Erros: `401 invalid_credentials`, `403 user_not_active`, `429 too_many_requests`.
 
 ### `POST /auth/refresh`
-Validates a stored refresh token (not revoked, not expired, owner still `ACTIVE`) and issues a new access token. The refresh token itself is returned unchanged.
+Valida um refresh token armazenado (não revogado, não expirado, dono ainda `ACTIVE`) e emite um novo access token. O refresh token em si é retornado inalterado.
 
 **Request**
 ```json
@@ -131,15 +135,15 @@ Validates a stored refresh token (not revoked, not expired, owner still `ACTIVE`
 **Response** `200 OK`
 ```json
 {
-  "accessToken": "eyJhbGciOiJIUzM4NCJ9...(new)",
+  "accessToken": "eyJhbGciOiJIUzM4NCJ9...(novo)",
   "refreshToken": "50405551-b472-4cfe-8221-a006b38d9a52",
   "tokenType": "Bearer"
 }
 ```
-Errors: `401 invalid_refresh_token`, `403 user_not_active`.
+Erros: `401 invalid_refresh_token`, `403 user_not_active`.
 
 ### `POST /auth/logout`
-Revokes the refresh token of the current device (sets `revokedAt`). Idempotent — unknown/already-revoked tokens return the same status.
+Revoga o refresh token do dispositivo atual (seta `revokedAt`). Idempotente — tokens desconhecidos/já revogados retornam o mesmo status.
 
 **Request**
 ```json
@@ -148,97 +152,182 @@ Revokes the refresh token of the current device (sets `revokedAt`). Idempotent �
 **Response** `204 No Content`
 
 ### `POST /auth/introspect`
-Validates an access token's **signature + expiration** and confirms the user still exists and is `ACTIVE`. Intended for other services to verify tokens without holding the signing key.
+Valida **assinatura + expiração** de um access token e confirma que o usuário ainda existe e está `ACTIVE`. Feito para outros serviços verificarem tokens sem deter a chave de assinatura.
 
 **Request**
 ```json
 { "token": "eyJhbGciOiJIUzM4NCJ9..." }
 ```
-**Response** `200 OK` (valid)
+**Response** `200 OK` (válido)
 ```json
 { "active": true, "userId": "d9ad13f7-5f6b-4750-b0a2-b49047d27020", "email": "alice@example.com" }
 ```
-**Response** `200 OK` (invalid/expired/blocked)
+**Response** `200 OK` (inválido/expirado/bloqueado)
 ```json
 { "active": false, "userId": null, "email": null }
 ```
 
 ---
 
-## End-to-end flow
+## Autenticação Social (OAuth2)
+
+Login com **Google** e **GitHub** via **OAuth2 Authorization Code flow**. O callback resolve a conta (vincula/cria) e devolve **o mesmo `TokenResponse`** de `login`/`register` (JWT de acesso + refresh) — mantendo o contrato consistente para os consumidores.
+
+### Fluxo Authorization Code
+
+```
+ Browser              auth-service                 Google / GitHub
+   │                       │                             │
+   │ GET /auth/google      │                             │
+   │──────────────────────▶│  monta a URL de autorização │
+   │ ◀── 302 Location ─────│  (client_id, scope,         │
+   │                       │   redirect_uri, state)      │
+   │                                                     │
+   │ ── redirect para o provedor ───────────────────────▶│  usuário consente
+   │ ◀── 302 de volta p/ /auth/google/callback?code=… ──│
+   │                       │                             │
+   │ GET /callback?code=…  │                             │
+   │──────────────────────▶│ troca code por access_token │
+   │                       │────────────────────────────▶│
+   │                       │ ◀──────── access_token ─────│
+   │                       │ GET userinfo ──────────────▶│
+   │                       │ ◀── { id, email, name } ────│
+   │                       │  vincula / cria usuário     │
+   │                       │  emite JWT + refresh        │
+   │ ◀── 200 { accessToken, refreshToken, "Bearer" } ───│
+```
+
+### Endpoints
+
+| Método & rota | Descrição |
+|---|---|
+| `GET /auth/google` | Redireciona (**302**) para a tela de consentimento do Google. |
+| `GET /auth/google/callback?code=…` | Processa o retorno do Google: troca o `code`, resolve a conta e retorna o par de tokens. |
+| `GET /auth/github` | Redireciona (**302**) para a tela de consentimento do GitHub. |
+| `GET /auth/github/callback?code=…` | Processa o retorno do GitHub (inclui a resolução de **e-mail privado**) e retorna o par de tokens. |
+
+> **Nota:** o callback devolve o `TokenResponse` em JSON para manter o contrato igual ao dos demais endpoints. Em produção você normalmente faria um **302 para o seu SPA** carregando o token (ex.: em um fragmento de URL). Os endpoints ficam sob `/auth/**`, que é público na `SecurityConfig`.
+
+---
+
+## Vinculação de Conta
+
+O **e-mail** é a chave de identidade entre provedores — um mesmo usuário pode ter Google **e** GitHub vinculados à mesma conta. O `OAuthUseCase` decide o que fazer:
+
+| Situação | Comportamento |
+|---|---|
+| E-mail **existe** e o provedor **ainda não** está vinculado | **Vincula** (seta `google_id`/`github_id`) e autentica |
+| E-mail **existe** e o provedor **já** está vinculado | **Autentica** |
+| E-mail **não existe** | **Cria** conta nova **sem senha** e autentica |
+
+Detalhes:
+
+- **Conta criada via OAuth não tem senha** (`password` é nullable). Uma conta apenas-OAuth **não** consegue logar por `POST /auth/login` — retorna `401 invalid_credentials`.
+- **Mesmo e-mail → vincula automaticamente.** Quem se registrou por e-mail+senha e depois entra com o Google (mesmo e-mail) tem a conta **vinculada**: o `id` e a senha são preservados, e o `google_id` passa a existir. Não é criada uma segunda conta.
+- O nome de exibição (`name`) do provedor é preenchido no cadastro/vinculação quando ainda não houver um.
+
+Esquema (migration `V2__add_oauth_fields.sql`):
+
+```sql
+ALTER TABLE auth.users ADD COLUMN google_id VARCHAR(255) UNIQUE;
+ALTER TABLE auth.users ADD COLUMN github_id VARCHAR(255) UNIQUE;
+ALTER TABLE auth.users ADD COLUMN name      VARCHAR(255);
+ALTER TABLE auth.users ALTER COLUMN password DROP NOT NULL;
+```
+
+---
+
+## Fluxo ponta a ponta
 
 ```
  Client                         auth-service                     Postgres
    │                                  │                              │
    │ 1. POST /auth/register           │                              │
-   │─────────────────────────────────▶  create user (BCrypt hash)   │
-   │                                  │  store refresh token ───────▶│
+   │─────────────────────────────────▶  cria usuário (hash BCrypt)  │
+   │                                  │  grava refresh token ───────▶│
    │ ◀── 201 {access, refresh} ───────│                              │
    │                                  │                              │
    │ 2. POST /auth/login              │                              │
-   │─────────────────────────────────▶  verify password             │
-   │                                  │  issue new refresh token ───▶│
+   │─────────────────────────────────▶  verifica a senha            │
+   │                                  │  emite novo refresh token ──▶│
    │ ◀── 200 {access, refresh} ───────│                              │
    │                                  │                              │
-   │ 3. call downstream service with  │     order-api / payment-api  │
+   │ 2b. Login social (OAuth2)        │            Google / GitHub   │
+   │  GET /auth/{google,github}       │                 │            │
+   │─────────────────────────────────▶ 302 ▶ consentimento          │
+   │  GET /auth/.../callback?code=…   │                 │            │
+   │─────────────────────────────────▶ troca code, userinfo ───────▶│
+   │                                  │ vincula/cria, grava refresh ▶│
+   │ ◀── 200 {access, refresh} ───────│                              │
+   │                                  │                              │
+   │ 3. chama serviço downstream com  │     order-api / payment-api  │
    │    Authorization: Bearer <access>│        │                     │
    │                                  │        │ POST /auth/introspect│
    │                                  │ ◀──────┤ {token}              │
    │                                  │ ───────▶ {active,userId,email}│
    │                                  │                              │
-   │ 4. POST /auth/refresh (access expired after 15 min)             │
-   │─────────────────────────────────▶  validate refresh token ────▶│
-   │ ◀── 200 {new access} ────────────│                              │
+   │ 4. POST /auth/refresh (access expira após 15 min)              │
+   │─────────────────────────────────▶  valida refresh token ─────▶│
+   │ ◀── 200 {novo access} ───────────│                              │
    │                                  │                              │
    │ 5. POST /auth/logout             │                              │
-   │─────────────────────────────────▶  revoke refresh token ──────▶│
-   │ ◀── 204 ─────────────────────────│   (access stays valid until  │
-   │                                  │    it expires — see below)   │
+   │─────────────────────────────────▶  revoga refresh token ─────▶│
+   │ ◀── 204 ─────────────────────────│   (o access segue válido até │
+   │                                  │    expirar — ver abaixo)     │
 ```
 
 ---
 
-## Technical decisions
+## Decisões técnicas
 
-### Stateless access token (15 min) vs stateful refresh token (30 days)
-The **access token** is a self-contained JWT signed with HS384. Any service can validate it without a database round-trip, which keeps the hot path fast and lets the auth service scale independently. The trade-off of a self-contained token is that it cannot be revoked individually — so its lifetime is kept short (**15 minutes**) to bound the blast radius of a leaked token.
+### Access token stateless (15 min) vs refresh token stateful (30 dias)
+O **access token** é um JWT autocontido assinado com HS384. Qualquer serviço o valida sem ida ao banco, o que mantém o caminho quente rápido e permite escalar o auth de forma independente. O preço do token autocontido é não poder ser revogado individualmente — por isso a vida dele é curta (**15 minutos**), limitando o estrago de um token vazado.
 
-The **refresh token** is a random UUID stored in Postgres with `expiresAt` and `revokedAt`. Because it is stateful, it *can* be revoked at any time and lives long (**30 days**) so users stay signed in without re-entering credentials. Short-lived stateless + long-lived stateful is the standard way to get both performance and revocability.
+O **refresh token** é um UUID aleatório guardado no Postgres com `expiresAt` e `revokedAt`. Por ser stateful, *pode* ser revogado a qualquer momento e vive muito (**30 dias**), mantendo o usuário logado sem redigitar credenciais. Stateless de vida curta + stateful de vida longa é a forma padrão de ter performance e revogabilidade juntas.
 
-### Why logout does not invalidate the access token
-Logout revokes the **refresh token** only. The access token is stateless by design: nothing is stored server-side to flip off, so it remains valid until it expires (at most 15 minutes later). Making logout instant for access tokens would require checking a revocation list on every request — which would turn the stateless token back into a stateful one and defeat its purpose. The 15-minute TTL is the deliberate, bounded cost of that design. (For hard, immediate revocation, the introspection endpoint already re-checks user status — a `BLOCKED`/`SUSPENDED` user fails introspection immediately.)
+### Por que o logout não invalida o access token
+O logout revoga apenas o **refresh token**. O access token é stateless por design: não há nada guardado no servidor para desligar, então ele segue válido até expirar (no máximo 15 minutos depois). Tornar o logout instantâneo para access tokens exigiria consultar uma lista de revogação a cada request — o que transformaria o token stateless de volta em stateful e derrotaria seu propósito. O TTL de 15 minutos é o custo deliberado e limitado desse design. (Para revogação dura e imediata, a introspecção já revalida o status do usuário — um usuário `BLOCKED`/`SUSPENDED` falha na introspecção na hora.)
 
-### Why BCrypt strength 12
-BCrypt is adaptive: the cost factor sets how many hashing rounds run, so it can be tuned to stay expensive as hardware improves. **Strength 12** (2¹² rounds) is a current, widely recommended balance — slow enough (tens of milliseconds per hash) to make offline brute-force attacks costly, fast enough not to hurt login latency or become a DoS vector.
+### Por que BCrypt força 12
+BCrypt é adaptativo: o fator de custo define quantas rodadas de hashing rodam, então pode ser ajustado para continuar caro conforme o hardware evolui. **Força 12** (2¹² rodadas) é um equilíbrio atual e amplamente recomendado — lento o bastante (dezenas de ms por hash) para encarecer brute-force offline, rápido o bastante para não pesar na latência de login nem virar vetor de DoS.
 
-### Why token introspection instead of sharing the signing secret
-Downstream services (`order-api`, `payment-api`) verify tokens by calling `POST /auth/introspect` rather than holding the JWT signing key. This means:
-- **The secret never leaves the auth service.** Fewer copies of the key = smaller attack surface; rotating the key touches one service.
-- **Validation includes live user state.** Introspection re-checks that the user still exists and is `ACTIVE`, so a blocked/suspended user is rejected immediately — something static signature verification alone cannot do.
-- **Central control.** Auth policy lives in one place instead of being duplicated (and drifting) across every consumer.
+### Por que introspecção em vez de compartilhar o segredo de assinatura
+Serviços downstream (`order-api`, `payment-api`) verificam tokens chamando `POST /auth/introspect` em vez de deter a chave de assinatura JWT. Isso significa:
+- **O segredo nunca sai do auth-service.** Menos cópias da chave = superfície de ataque menor; rotacionar a chave toca um serviço só.
+- **A validação inclui o estado vivo do usuário.** A introspecção revalida que o usuário existe e está `ACTIVE`, então um usuário bloqueado/suspenso é rejeitado na hora — algo que a verificação de assinatura estática sozinha não faz.
+- **Controle central.** A política de auth mora em um lugar, sem duplicação (e divergência) em cada consumidor.
 
-The cost is a network call per validation; for latency-sensitive paths a service may cache introspection results for a few seconds.
+O custo é uma chamada de rede por validação; em caminhos sensíveis à latência o serviço pode cachear o resultado por alguns segundos.
 
-### Rate limiting (in-memory) — and its limitation
-`POST /auth/login` is capped at **5 attempts per minute per IP** via a fixed-window in-memory filter (`LoginRateLimitFilter`). This is simple and dependency-free, and it works correctly for a single instance.
+### Por que `OAuthUserInfoClient` como porta (Clean Architecture)
+O handshake com o provedor externo (trocar o `code` por token e chamar o userinfo) é **IO de framework** — não pertence ao caso de uso. Então o `OAuthUseCase` depende apenas da **porta** `OAuthUserInfoClient` (interface na camada `application`), enquanto a implementação real (`SpringOAuthUserInfoClient`, que usa `RestClient` + `ClientRegistrationRepository`) vive em `infra`. Ganhos:
+- **Domínio/aplicação testáveis sem rede:** nos testes de integração a porta é mockada, então validamos callback → JWT → banco de forma hermética e determinística, sem depender de Google/GitHub.
+- **Provedor plugável:** trocar o mecanismo de fetch (ou adicionar um provedor) não toca a regra de negócio.
+- **Regra de dependência preservada:** `application` não importa nada de `org.springframework.web` nem de OAuth2.
 
-**Limitation:** the counters live in the JVM heap, so each instance has its own window. Behind a load balancer with N replicas the effective limit becomes ~`5 × N`. For production, back the limiter with **Redis** (shared counters / sliding window) so the limit is enforced cluster-wide.
+### Como o e-mail privado do GitHub é resolvido
+O GitHub omite o e-mail no `GET /user` quando o usuário o mantém privado. Nesse caso o cliente consulta `GET /user/emails` e escolhe o melhor e-mail: **primário + verificado**, senão qualquer **verificado**, senão o primeiro disponível. Essa seleção fica isolada numa função pura (`GithubEmailResolver`), sem HTTP, coberta por testes unitários — o cliente real apenas a alimenta com a lista retornada pela API.
+
+### Rate limiting (em memória) — e sua limitação
+`POST /auth/login` é limitado a **5 tentativas por minuto por IP** via um filtro de janela fixa em memória (`LoginRateLimitFilter`). Simples, sem dependências, e correto para uma instância única.
+
+**Limitação:** os contadores vivem no heap da JVM, então cada instância tem sua própria janela. Atrás de um load balancer com N réplicas o limite efetivo vira ~`5 × N`. Para produção, apoie o limitador em **Redis** (contadores compartilhados / janela deslizante) para o limite valer em todo o cluster.
 
 ---
 
-## Run locally
+## Rodando localmente
 
-Requirements: JDK 21, Docker.
+Requisitos: JDK 21, Docker.
 
 ```bash
-# 1. start Postgres
+# 1. sobe o Postgres
 docker compose up -d
 
-# 2. run the service (Flyway applies migrations on boot)
+# 2. roda o serviço (Flyway aplica as migrations no boot)
 ./gradlew bootRun
 ```
 
-The API is available at `http://localhost:8080`. Quick smoke test:
+A API fica em `http://localhost:8080`. Smoke test rápido:
 
 ```bash
 curl -s -X POST http://localhost:8080/auth/register \
@@ -246,56 +335,72 @@ curl -s -X POST http://localhost:8080/auth/register \
   -d '{"email":"alice@example.com","password":"s3cret-pass"}'
 ```
 
-Configuration (overridable via environment variables):
+Configuração (sobrescrevível por variáveis de ambiente):
 
-| Variable | Default | Purpose |
+| Variável | Default | Propósito |
 |---|---|---|
-| `SPRING_DATASOURCE_URL` | `jdbc:postgresql://localhost:5432/authdb` | JDBC URL |
-| `SPRING_DATASOURCE_USERNAME` / `SPRING_DATASOURCE_PASSWORD` | `auth` / `auth` | DB credentials |
-| `PORT` | `8080` | HTTP port (Render injects this automatically) |
-| `AUTH_JWT_SECRET` | dev key in `application.yml` | Base64 256-bit HMAC key — **set this in production** |
-| `AUTH_JWT_ACCESS_TTL_MINUTES` | `15` | Access-token lifetime in minutes |
+| `SPRING_DATASOURCE_URL` | `jdbc:postgresql://localhost:5432/authdb` | URL JDBC |
+| `SPRING_DATASOURCE_USERNAME` / `SPRING_DATASOURCE_PASSWORD` | `auth` / `auth` | Credenciais do banco |
+| `PORT` | `8080` | Porta HTTP (o Render injeta automaticamente) |
+| `AUTH_JWT_SECRET` | chave de dev no `application.yml` | Chave HMAC 256-bit em Base64 — **defina em produção** |
+| `AUTH_JWT_ACCESS_TTL_MINUTES` | `15` | Tempo de vida do access token, em minutos |
+| `GOOGLE_CLIENT_ID` | `mock-google-id` | OAuth2 Client ID do Google — **defina em produção** |
+| `GOOGLE_CLIENT_SECRET` | `mock-google-secret` | OAuth2 Client Secret do Google — **defina em produção** |
+| `GITHUB_CLIENT_ID` | `mock-github-id` | OAuth2 Client ID do GitHub — **defina em produção** |
+| `GITHUB_CLIENT_SECRET` | `mock-github-secret` | OAuth2 Client Secret do GitHub — **defina em produção** |
+
+> Os defaults `mock-*` deixam o serviço subir e os testes rodarem sem credenciais reais. O login social de verdade exige registrar as aplicações OAuth no Google/GitHub e informar as credenciais acima, com a redirect URI apontando para `…/auth/{google,github}/callback`.
 
 ---
 
 ## Deploy (Docker / Render)
 
-The service ships a multi-stage `Dockerfile` (Java 21, non-root, container-aware heap). Flyway runs migrations in a dedicated **`auth`** schema on startup.
+O serviço traz um `Dockerfile` multi-stage (Java 21, non-root, heap ciente do container). O Flyway roda as migrations num schema **`auth`** dedicado no startup.
 
 ```bash
 docker build -t auth-service .
 docker run -p 8080:8080 \
   -e SPRING_DATASOURCE_URL=jdbc:postgresql://<host>:5432/authdb \
   -e SPRING_DATASOURCE_USERNAME=... -e SPRING_DATASOURCE_PASSWORD=... \
-  -e AUTH_JWT_SECRET=<base64-256-bit-key> \
+  -e AUTH_JWT_SECRET=<chave-base64-256-bit> \
   auth-service
 ```
 
-On **Render**: create a *Web Service* from this repo (Docker runtime) plus a managed PostgreSQL instance, set the environment variables above (Render injects `PORT`), and point the health check at `/actuator/health`.
+No **Render**: crie um *Web Service* a partir deste repo (runtime Docker) mais um PostgreSQL gerenciado, defina as variáveis acima (o Render injeta `PORT`) e aponte o health check para `/actuator/health`.
 
 ---
 
-## Run the tests
+## Rodando os testes
 
 ```bash
 ./gradlew test
 ```
 
-Tests use **Testcontainers** to spin up a real PostgreSQL container (Docker must be running). `AuthFlowIntegrationTest` covers the full lifecycle end-to-end:
+Os testes usam **Testcontainers** para subir um PostgreSQL real (o Docker precisa estar rodando). `AuthFlowIntegrationTest` cobre o ciclo completo ponta a ponta:
 
-1. Register → token pair
-2. Login → token pair
-3. Introspect a valid access token → `active: true`
-4. Logout → refresh token revoked
-5. Introspect after logout → **still `active: true`** (access token is stateless)
-6. Refresh with the revoked token → `401`
+1. Register → par de tokens
+2. Login → par de tokens
+3. Introspect de um access token válido → `active: true`
+4. Logout → refresh token revogado
+5. Introspect após logout → **ainda `active: true`** (access token é stateless)
+6. Refresh com o token revogado → `401`
 
-…plus a rate-limit test asserting the 6th login within a minute returns `429`.
+…mais um teste de rate limit garantindo que o 6º login dentro de um minuto retorna `429`.
+
+**Login social** (`OAuthIntegrationTest`, com a porta `OAuthUserInfoClient` mockada):
+
+- Callback Google → **cria** usuário sem senha, com `google_id`, e retorna JWT válido (verificado via `/introspect`)
+- Callback GitHub (e-mail privado já resolvido) → cria usuário com `github_id`
+- Conta por senha + login Google no mesmo e-mail → **vincula** (mesmo `id`, senha preservada)
+- `GET /auth/google` → **302** para `accounts.google.com`
+
+…mais `GithubEmailResolverTest` cobrindo a escolha do e-mail primário/verificado.
 
 ---
 
-## Next steps
+## Próximos passos
 
-- **Redis-backed rate limiting** — replace the in-memory window with a shared Redis sliding window so the limit holds across instances.
-- **OAuth2 social login** — add Google and GitHub sign-in, mapping external identities onto the existing `User` model.
-- **Integration with `order-api` and `payment-api`** — wire those services to call `/auth/introspect` (with short-lived caching) so they validate access without the signing key.
+- **Rate limiting com Redis** — trocar a janela em memória por uma janela deslizante compartilhada no Redis, para o limite valer entre instâncias.
+- **Callback social → SPA** — redirecionar o callback para o front-end carregando o token (via env), em vez de devolver JSON.
+- **Gestão de vínculos** — endpoints para desvincular um provedor e listar as identidades sociais conectadas à conta.
+- **Integração com `order-api` e `payment-api`** — conectar esses serviços ao `/auth/introspect` (com cache curto) para validarem acesso sem a chave de assinatura.
