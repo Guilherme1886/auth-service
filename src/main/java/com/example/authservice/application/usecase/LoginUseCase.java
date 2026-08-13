@@ -37,7 +37,8 @@ public class LoginUseCase {
         User user = userRepository.findByEmail(normalizedEmail)
                 .orElseThrow(InvalidCredentialsException::new);
 
-        if (!passwordHasher.matches(rawPassword, user.password())) {
+        // Conta apenas-OAuth (sem senha local): não pode logar por senha.
+        if (user.password() == null || !passwordHasher.matches(rawPassword, user.password())) {
             throw new InvalidCredentialsException();
         }
         if (!user.isActive()) {

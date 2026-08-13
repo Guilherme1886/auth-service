@@ -22,8 +22,18 @@ public class UserEntity {
     @Column(nullable = false, unique = true)
     private String email;
 
-    @Column(nullable = false)
+    /** Nullable: usuários OAuth não têm senha local. */
+    @Column
     private String password;
+
+    @Column
+    private String name;
+
+    @Column(name = "google_id", unique = true)
+    private String googleId;
+
+    @Column(name = "github_id", unique = true)
+    private String githubId;
 
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
@@ -41,12 +51,15 @@ public class UserEntity {
         e.id = user.id();
         e.email = user.email();
         e.password = user.password();
+        e.name = user.name();
+        e.googleId = user.googleId();
+        e.githubId = user.githubId();
         e.status = user.status();
         e.createdAt = user.createdAt();
         return e;
     }
 
     public User toDomain() {
-        return new User(id, email, password, status, createdAt);
+        return new User(id, email, password, name, googleId, githubId, status, createdAt);
     }
 }
