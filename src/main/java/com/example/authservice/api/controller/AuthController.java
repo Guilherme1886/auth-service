@@ -65,7 +65,7 @@ public class AuthController {
 
     @PostMapping("/logout")
     public ResponseEntity<Void> logout(@Valid @RequestBody LogoutRequest request) {
-        logoutUseCase.execute(request.refreshToken());
+        logoutUseCase.execute(request.refreshToken(), request.accessToken());
         return ResponseEntity.noContent().build();
     }
 

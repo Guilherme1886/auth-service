@@ -23,7 +23,11 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+// These flows are about auth, not caching: the no-op cache keeps them hermetic
+// (no Redis container) and free of cross-test cache pollution.
+@SpringBootTest(
+        webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "redis.enabled=false")
 @Testcontainers
 class UserEndpointIntegrationTest {
 

@@ -1,6 +1,9 @@
 spring:
   application:
     name: auth-service
+  data:
+    redis:
+      url: ${REDIS_URL:redis://localhost:6379}
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/authdb}
     username: ${SPRING_DATASOURCE_USERNAME:auth}
@@ -43,6 +46,16 @@ auth:
     secret: ${AUTH_JWT_SECRET:g0aA7ctoE594IqfxbtAmLu0fDOXSR6rkLHsjc/Qyb5CedCs1vtx69xYBLbb0Gzwl}
     access-ttl-minutes: ${AUTH_JWT_ACCESS_TTL_MINUTES:15}
     issuer: auth-service
+
+cache:
+  introspect:
+    # TTL of a cached introspection. Keep it well below auth.jwt.access-ttl-minutes
+    # so a cached entry can never outlive the token it describes.
+    ttl-seconds: ${INTROSPECT_CACHE_TTL:300}
+
+redis:
+  # When false the app runs with a no-op cache and needs no Redis at all.
+  enabled: ${REDIS_ENABLED:true}
 
 management:
   endpoints:

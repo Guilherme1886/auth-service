@@ -34,7 +34,11 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+// These flows are about auth, not caching: the no-op cache keeps them hermetic
+// (no Redis container) and free of cross-test cache pollution.
+@SpringBootTest(
+        webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "redis.enabled=false")
 @Testcontainers
 class OAuthIntegrationTest {
 

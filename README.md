@@ -55,7 +55,7 @@ Clean Architecture em quatro camadas. A regra de dependência aponta **para dent
 │  application    Casos de uso + portas (interfaces)           │  orquestração
 │                 Register/Login/.../Introspect, OAuthUseCase   │
 │                 portas: PasswordHasher, TokenService,        │
-│                         OAuthUserInfoClient                  │
+│                         OAuthUserInfoClient, IntrospectCache │
 ├─────────────────────────────────────────────────────────────┤
 │  domain         Modelo de negócio puro — sem Spring, sem JPA │  regras centrais
 │                 User, RefreshToken, UserStatus, OAuthProvider│
@@ -65,6 +65,7 @@ Clean Architecture em quatro camadas. A regra de dependência aponta **para dent
 │                 entidades JPA, repos Spring Data,            │
 │                 JwtTokenProvider, BCryptPasswordHasher,      │
 │                 oauth/ (client + resolução de e-mail),       │
+│                 cache/ (Redis + NoOp IntrospectCache),       │
 │                 LoginRateLimitFilter, SecurityConfig         │
 └─────────────────────────────────────────────────────────────┘
        ▲ dependências apenas para dentro — infra → application → domain
@@ -77,7 +78,7 @@ com.example.authservice
 │   ├── dto          → *Request / *Response (Java records)
 │   └── error        → ApiError, GlobalExceptionHandler
 ├── application
-│   ├── port         → PasswordHasher, TokenService, OAuthUserInfoClient
+│   ├── port         → PasswordHasher, TokenService, OAuthUserInfoClient, IntrospectCache
 │   └── usecase      → Register/Login/Refresh/Logout/Introspect/OAuth + result records
 ├── domain
 │   ├── model        → User, RefreshToken, UserStatus, OAuthProvider
@@ -88,7 +89,8 @@ com.example.authservice
     ├── repository   → repos Spring Data + adaptadores das portas de domínio
     ├── security     → JwtTokenProvider, BCryptPasswordHasher, LoginRateLimitFilter
     ├── oauth        → SpringOAuthUserInfoClient, GithubEmailResolver
-    └── config       → SecurityConfig, PropertiesConfig
+    ├── cache        → RedisIntrospectCache, NoOpIntrospectCache
+    └── config       → SecurityConfig, PropertiesConfig, CacheConfig
 ```
 
 ---
@@ -145,14 +147,21 @@ Erros: `401 invalid_refresh_token`, `403 user_not_active`.
 ### `POST /auth/logout`
 Revoga o refresh token do dispositivo atual (seta `revokedAt`). Idempotente — tokens desconhecidos/já revogados retornam o mesmo status.
 
+`accessToken` é **opcional**: quando enviado, a entrada correspondente no cache de introspecção é removida, de forma que a próxima introspecção revalida o token em vez de repetir um `active: true` cacheado.
+
 **Request**
 ```json
-{ "refreshToken": "50405551-b472-4cfe-8221-a006b38d9a52" }
+{
+  "refreshToken": "50405551-b472-4cfe-8221-a006b38d9a52",
+  "accessToken": "eyJhbGciOiJIUzM4NCJ9..."
+}
 ```
 **Response** `204 No Content`
 
 ### `POST /auth/introspect`
 Valida **assinatura + expiração** de um access token e confirma que o usuário ainda existe e está `ACTIVE`. Feito para outros serviços verificarem tokens sem deter a chave de assinatura.
+
+O resultado é cacheado no Redis por `INTROSPECT_CACHE_TTL` segundos (padrão 300) sob a chave `introspect:<sha256(token)>` — o token puro nunca vai para o Redis. Ver [Cache de introspecção](#cache-de-introspecção-redis).
 
 **Request**
 ```json
@@ -286,7 +295,19 @@ O **access token** é um JWT autocontido assinado com HS384. Qualquer serviço o
 O **refresh token** é um UUID aleatório guardado no Postgres com `expiresAt` e `revokedAt`. Por ser stateful, *pode* ser revogado a qualquer momento e vive muito (**30 dias**), mantendo o usuário logado sem redigitar credenciais. Stateless de vida curta + stateful de vida longa é a forma padrão de ter performance e revogabilidade juntas.
 
 ### Por que o logout não invalida o access token
-O logout revoga apenas o **refresh token**. O access token é stateless por design: não há nada guardado no servidor para desligar, então ele segue válido até expirar (no máximo 15 minutos depois). Tornar o logout instantâneo para access tokens exigiria consultar uma lista de revogação a cada request — o que transformaria o token stateless de volta em stateful e derrotaria seu propósito. O TTL de 15 minutos é o custo deliberado e limitado desse design. (Para revogação dura e imediata, a introspecção já revalida o status do usuário — um usuário `BLOCKED`/`SUSPENDED` falha na introspecção na hora.)
+O logout revoga apenas o **refresh token**. O access token é stateless por design: não há nada guardado no servidor para desligar, então ele segue válido até expirar (no máximo 15 minutos depois). Tornar o logout instantâneo para access tokens exigiria consultar uma lista de revogação a cada request — o que transformaria o token stateless de volta em stateful e derrotaria seu propósito. O TTL de 15 minutos é o custo deliberado e limitado desse design. (Para revogação dura e imediata, a introspecção já revalida o status do usuário — um usuário `BLOCKED`/`SUSPENDED` falha na introspecção assim que o cache é consultado de novo.) O logout envia o `accessToken` junto justamente para **remover a entrada cacheada**: isso não invalida o JWT, apenas garante que a próxima introspecção revalide de fato em vez de responder a partir do cache.
+
+### Cache de introspecção (Redis)
+`/auth/introspect` é o endpoint mais chamado do serviço — todo outro serviço bate nele a cada request autenticado — e cada chamada custava uma verificação de assinatura **mais uma ida ao Postgres**. O cache é **cache-aside** sobre Redis: consulta primeiro, e só em miss valida o token e grava o resultado.
+
+- **Chave `introspect:<sha256(token)>`**, nunca o token puro: um dump da keyspace do Redis não entrega bearer tokens reutilizáveis.
+- **TTL padrão de 300s**, sempre abaixo do TTL do access token (15 min) — uma entrada cacheada não pode sobreviver ao token que descreve.
+- **Resultados `inactive` também são cacheados**, senão uma enxurrada de tokens inválidos continuaria martelando o banco.
+- **Falha aberta**: qualquer erro do Redis é logado e tratado como miss. Um cache indisponível degrada a latência, nunca derruba a autenticação.
+- **`redis.enabled=false`** troca a implementação pelo `NoOpIntrospectCache` — o serviço sobe e funciona sem Redis nenhum.
+- **A porta `IntrospectCache` fica em `application/port/`** junto das demais; `infra/cache/` só tem os adaptadores. A regra de dependência segue apontando para dentro: o caso de uso não sabe que existe Redis.
+
+O trade-off é a janela de propagação: bloquear um usuário só passa a valer na introspecção depois que a entrada expira (≤ TTL). O logout resolve o caso do próprio usuário chamando `evict` no access token enviado.
 
 ### Por que BCrypt força 12
 BCrypt é adaptativo: o fator de custo define quantas rodadas de hashing rodam, então pode ser ajustado para continuar caro conforme o hardware evolui. **Força 12** (2¹² rodadas) é um equilíbrio atual e amplamente recomendado — lento o bastante (dezenas de ms por hash) para encarecer brute-force offline, rápido o bastante para não pesar na latência de login nem virar vetor de DoS.
@@ -320,7 +341,7 @@ O GitHub omite o e-mail no `GET /user` quando o usuário o mantém privado. Ness
 Requisitos: JDK 21, Docker.
 
 ```bash
-# 1. sobe o Postgres
+# 1. sobe Postgres + Redis
 docker compose up -d
 
 # 2. roda o serviço (Flyway aplica as migrations no boot)
@@ -344,6 +365,9 @@ Configuração (sobrescrevível por variáveis de ambiente):
 | `PORT` | `8080` | Porta HTTP (o Render injeta automaticamente) |
 | `AUTH_JWT_SECRET` | chave de dev no `application.yml` | Chave HMAC 256-bit em Base64 — **defina em produção** |
 | `AUTH_JWT_ACCESS_TTL_MINUTES` | `15` | Tempo de vida do access token, em minutos |
+| `REDIS_URL` | `redis://localhost:6379` | Redis do cache de introspecção |
+| `REDIS_ENABLED` | `true` | `false` desliga o cache (`NoOpIntrospectCache`) e dispensa o Redis |
+| `INTROSPECT_CACHE_TTL` | `300` | TTL das entradas de introspecção, em segundos — mantenha abaixo do TTL do access token |
 | `GOOGLE_CLIENT_ID` | `mock-google-id` | OAuth2 Client ID do Google — **defina em produção** |
 | `GOOGLE_CLIENT_SECRET` | `mock-google-secret` | OAuth2 Client Secret do Google — **defina em produção** |
 | `GITHUB_CLIENT_ID` | `mock-github-id` | OAuth2 Client ID do GitHub — **defina em produção** |
@@ -376,7 +400,7 @@ No **Render**: crie um *Web Service* a partir deste repo (runtime Docker) mais u
 ./gradlew test
 ```
 
-Os testes usam **Testcontainers** para subir um PostgreSQL real (o Docker precisa estar rodando). `AuthFlowIntegrationTest` cobre o ciclo completo ponta a ponta:
+Os testes usam **Testcontainers** para subir PostgreSQL e Redis reais (o Docker precisa estar rodando). `AuthFlowIntegrationTest` cobre o ciclo completo ponta a ponta:
 
 1. Register → par de tokens
 2. Login → par de tokens
@@ -395,6 +419,13 @@ Os testes usam **Testcontainers** para subir um PostgreSQL real (o Docker precis
 - `GET /auth/google` → **302** para `accounts.google.com`
 
 …mais `GithubEmailResolverTest` cobrindo a escolha do e-mail primário/verificado.
+
+**Cache de introspecção:**
+
+- `IntrospectCacheIntegrationTest` (Postgres + Redis reais) — a segunda introspecção vem do cache (provado bloqueando o usuário no banco entre as duas chamadas: a resposta continua `active`), o TTL configurado é aplicado à chave, a chave nunca contém o token puro, e o logout invalida a entrada (a introspecção seguinte revalida e retorna `active: false`)
+- `RedisIntrospectCacheTest` (Redis real) — round-trip put/get, expiração real com TTL curto, `evict`, hash da chave
+- `IntrospectUseCaseCacheTest` / `LogoutUseCaseCacheTest` — cache-aside e eviction isolados, sem infraestrutura
+- `NoRedisIntrospectIntegrationTest` — com `REDIS_ENABLED=false` e **nenhum Redis no ar**, o app sobe no `NoOpIntrospectCache` e o fluxo completo funciona
 
 ---
 
